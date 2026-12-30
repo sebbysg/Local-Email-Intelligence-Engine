@@ -1,4 +1,3 @@
-import win32com.client
 import ollama
 import datetime
 import re
@@ -130,6 +129,7 @@ def find_waiting(sent, last_reply, now):
 def open_outlook():
     logging.info("Accessing Outlook MAPI...")
     try:
+        import win32com.client  # Only needed here, so the AI accuracy test runs on any computer
         return win32com.client.Dispatch("Outlook.Application").GetNamespace("MAPI")
     except Exception as e:
         raise RuntimeError(
