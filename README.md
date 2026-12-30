@@ -2,6 +2,9 @@
 
 A local-first, privacy-focused IT Project Management assistant that parses Outlook emails using **Gemma 3 4B** (via Ollama) to generate daily action reports and "No-Reply" tracking.
 
+> [!IMPORTANT]
+> **This tool only works with classic Outlook for Windows.** It does not work with the new Outlook for Windows, which many current Windows PCs come with, or with Outlook on the web. It reads email through the Outlook Object Model, which [Microsoft does not support in the new Outlook](https://support.microsoft.com/en-us/outlook/getstarted/feature-comparison-between-new-outlook-and-classic-outlook). Outlook on the web runs in a browser, so there is no Outlook program on the PC for the tool to read from.
+
 ## 🚀 Overview
 This system automates the tedious task of morning email triage. It pulls data from your local Outlook application, processes it through a local LLM, and saves a structured summary with an audit trail as a Microsoft Word report on your computer. Telegram can tell you when the report is ready.
 
@@ -26,7 +29,7 @@ This system automates the tedious task of morning email triage. It pulls data fr
 ## 📦 Setup Instructions
 
 ### 1. Prerequisites
-* Windows OS with **Outlook (Classic)** installed and configured.
+* Windows OS with **classic Outlook** installed and set up with your email account. The new Outlook and Outlook on the web will not work.
 * [Ollama](https://ollama.com/) running locally with `gemma3:4b`.
 * Python 3.10+ and a virtual environment.
 
