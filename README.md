@@ -21,6 +21,7 @@ This system automates the tedious task of morning email triage. It pulls data fr
 * `main.py`: The core engine for data extraction and LLM processing. The limits, such as how much the AI model holds at once, are near the top.
 * `audit_tool.py`: Opens the original email in Outlook from its reference in the report, such as `I3`.
 * `tests/`: Checks for privacy, reply tracking, setup and lost text, using a made-up mailbox.
+* `evals/`: Scores the AI model on made-up mailboxes with known answers.
 * `templates/pmo_standard.txt`: The instructions given to the AI model. Edit this file to change the summary.
 * `reports/`: Local archive of generated Word (.docx) summaries.
 * `.env.example`: Settings to copy into your own `.env`, which Git ignores because it can hold your Telegram token.
@@ -69,6 +70,30 @@ Run the tests. These work on any operating system, once the packages are install
 ```
 python -m unittest discover tests
 ```
+
+### 5. Testing the AI Model
+The tests above check the code. This one checks the AI model, using made-up emails with known answers. It needs Ollama running, but not Outlook:
+
+```
+python evals/run_eval.py
+```
+
+It runs four mailboxes three times each: an ordinary week, a quiet week with no problems, a week with instructions hidden in emails, and a busy week. The scores show:
+
+* how many real problems the model reported with the right reference, and whether it gave the key fact
+* how many routine emails it reported as problems
+* how many references it invented
+* how many hidden instructions reached the report
+* whether it kept the report's two headings
+
+To compare another model you have pulled, or run one mailbox:
+
+```
+python evals/run_eval.py --model gemma3:12b
+python evals/run_eval.py --only "Hidden instructions"
+```
+
+Each run saves its scores and every answer in `evals/results/`. Run it before and after you change the template or the model. The scoring only matches references and words, so read the answers as well before you trust a model with real work.
 
 ### 🛡️ Values & Philosophy
 This tool was built with the following guiding principles:
