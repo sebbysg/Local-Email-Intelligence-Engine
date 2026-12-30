@@ -18,11 +18,11 @@ This system automates the tedious task of morning email triage. It pulls data fr
 
 ## 🛠️ Project Structure
 * `main.py`: The core engine for data extraction and LLM processing.
-* `audit_tool.py`: A helper utility to pop open specific emails in Outlook using an EntryID.
-* `tests/`: Checks for privacy and reply tracking, using a made-up mailbox.
-* `templates/`: Contains customizable prompt personas (e.g., `pmo_standard.txt`).
+* `audit_tool.py`: Opens the original email in Outlook from its reference in the report, such as `I3`.
+* `tests/`: Checks for privacy, reply tracking and setup, using a made-up mailbox.
+* `templates/pmo_standard.txt`: The instructions given to the AI model. Edit this file to change the summary.
 * `reports/`: Local archive of generated Word (.docx) summaries.
-* `.env`: (Excluded from Git) Stores your sensitive API tokens and local paths.
+* `.env.example`: Settings to copy into your own `.env`, which Git ignores because it can hold your Telegram token.
 
 ---
 
@@ -30,33 +30,44 @@ This system automates the tedious task of morning email triage. It pulls data fr
 
 ### 1. Prerequisites
 * Windows OS with **classic Outlook** installed and set up with your email account. The new Outlook and Outlook on the web will not work.
-* [Ollama](https://ollama.com/) running locally with `gemma3:4b`.
-* Python 3.10+ and a virtual environment.
+* [Ollama](https://ollama.com/) installed and running on the same PC.
+* Python 3.10+ and Git.
 
 ### 2. Installation
 
-* git clone https://github.com/sebbysg/Local-Email-Intelligence-Engine.git Email-Intelligence
-* cd Email-Intelligence
-* python -m venv .venv
-* .venv\Scripts\activate
-* pip install -r requirements.txt
+Run these in Command Prompt:
 
-### 3. Environment Variables
-Create a .env file in the root directory:
+```
+git clone https://github.com/sebbysg/Local-Email-Intelligence-Engine.git Email-Intelligence
+cd Email-Intelligence
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+ollama pull gemma3:4b
+copy .env.example .env
+```
 
-* TELEGRAM_TOKEN=your_bot_token (optional)
-* TELEGRAM_CHAT_ID=your_chat_id (optional)
-* OUTPUT_DIR=C:\Your\Path\To\Reports
+### 3. Settings
+Everything in `.env` is optional. Open it to choose where reports are saved, or to add a Telegram bot token and chat ID. If you leave it as it is, reports go in the `reports` folder and nothing is sent to Telegram.
 
 ### 4. Running the Tool
-To run manually:
-* python main.py
+Make the report. It skips weekends:
 
-To run the tests, on any operating system:
-* python -m unittest discover tests
+```
+python main.py
+```
 
-To audit an email:
-* python audit_tool.py
+Open the original email behind a line in the latest report, using its reference:
+
+```
+python audit_tool.py I3
+```
+
+Run the tests. These work on any operating system, once the packages are installed:
+
+```
+python -m unittest discover tests
+```
 
 ### 🛡️ Values & Philosophy
 This tool was built with the following guiding principles:

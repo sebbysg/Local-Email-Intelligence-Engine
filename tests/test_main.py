@@ -1,5 +1,8 @@
-"""Privacy and reply-tracking checks. The mailbox, model and Telegram are all fake."""
+"""Privacy, reply-tracking and setup checks. The mailbox, model and Telegram are all fake."""
+import ast
+import contextlib
 import datetime
+import io
 import os
 import sys
 import tempfile
@@ -21,7 +24,9 @@ ollama = types.ModuleType("ollama")
 ollama.Client = None
 sys.modules.update({"win32com": win32com, "win32com.client": win32com.client, "ollama": ollama})
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, ROOT)
+import audit_tool  # noqa: E402
 import main  # noqa: E402
 
 
@@ -158,6 +163,69 @@ class Privacy(unittest.TestCase):
         self.assertIn("[W1] Quote. To: Alex Example. Sent 19 Dec 2026, 10 days ago.",
                       [p.text for p in document.paragraphs])
         self.assertEqual(document.tables[0].rows[1].cells[2].text, "ENTRY-Quote")
+
+
+class Setup(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patcher = mock.patch.object(main, "OUTPUT_DIR", folder.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_quietly(self, function, *args):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = function(*args)
+        return code, output.getvalue()
+
+    def test_every_imported_package_is_in_requirements(self):
+        package_names = {"win32com": "pywin32", "docx": "python-docx", "dotenv": "python-dotenv"}
+        with open(os.path.join(ROOT, "requirements.txt")) as f:
+            required = {line.split(";")[0].strip() for line in f if line.strip()}
+        for script in ("main.py", "audit_tool.py"):
+            with open(os.path.join(ROOT, script), encoding="utf-8") as f:
+                nodes = list(ast.walk(ast.parse(f.read())))
+            names = {a.name for n in nodes if isinstance(n, ast.Import) for a in n.names}
+            names |= {n.module for n in nodes if isinstance(n, ast.ImportFrom)}
+            for name in {n.split(".")[0] for n in names} - set(sys.stdlib_module_names) - {"main"}:
+                self.assertIn(package_names.get(name, name), required, script)
+
+    def test_template_is_what_the_model_gets(self):
+        client = mock.Mock()
+        client.chat.return_value = {"message": {"content": "ok"}}
+        data, _ = fetch(inbox=[mail(1, "a", "Quote")])
+        with mock.patch.object(ollama, "Client", return_value=client):
+            main.generate_summary(data)
+        prompt = client.chat.call_args.kwargs["messages"][1]["content"]
+        with open(main.TEMPLATE_PATH, encoding="utf-8") as f:
+            self.assertTrue(prompt.startswith(f.read().strip()))
+        self.assertIn("SOURCE [I1] INBOX", prompt)
+
+    def test_missing_classic_outlook_is_explained(self):
+        with mock.patch.object(win32com.client, "Dispatch", side_effect=OSError("Invalid class string")), \
+                mock.patch.object(main.datetime, "datetime", wraps=datetime.datetime) as clock:
+            clock.today.return_value = NOW
+            code, output = self.run_quietly(main.main)
+        self.assertEqual(code, 1)
+        self.assertIn("The new Outlook will not work", output)
+
+    def test_audit_tool_opens_the_email_behind_a_reference(self):
+        data, waiting = fetch(inbox=[mail(1, "a", "One"), mail(2, "b", "Two")])
+        main.save_report("Summary", data, waiting)
+        outlook = mock.Mock()
+        with mock.patch.object(main, "open_outlook", return_value=outlook):
+            code, _ = self.run_quietly(audit_tool.run, ["[i2]"])
+        self.assertEqual(code, 0)
+        outlook.GetItemFromID.assert_called_once_with("ENTRY-Two")
+        outlook.GetItemFromID.return_value.Display.assert_called_once_with()
+
+    def test_audit_tool_explains_an_unknown_reference_or_missing_report(self):
+        self.assertIn("No reports found", self.run_quietly(audit_tool.run, ["I1"])[1])
+        main.save_report("Summary", *fetch(inbox=[mail(1, "a")]))
+        code, output = self.run_quietly(audit_tool.run, ["I99"])
+        self.assertEqual(code, 1)
+        self.assertIn("I99 is not in Summary_", output)
 
 
 if __name__ == "__main__":
