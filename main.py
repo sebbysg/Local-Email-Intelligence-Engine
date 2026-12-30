@@ -3,6 +3,7 @@ import ollama
 import datetime
 import re
 import os
+import sys
 import requests
 import logging
 from docx import Document
@@ -11,11 +12,13 @@ from dotenv import load_dotenv
 
 # --- INITIALIZATION ---
 load_dotenv()
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Configuration from .env
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
-OUTPUT_DIR = os.getenv("OUTPUT_DIR")
+OUTPUT_DIR = os.getenv("OUTPUT_DIR") or os.path.join(BASE_DIR, "reports")
+TEMPLATE_PATH = os.path.join(BASE_DIR, "templates", "pmo_standard.txt")  # Edit this file to change the summary
 MODEL_NAME = "gemma3:4b"
 OLLAMA_URL = "http://127.0.0.1:11434"  # Fixed to this machine so email text can't go to a remote server
 LOOKBACK_DAYS = 7        # Emails to summarise
@@ -104,10 +107,19 @@ def find_waiting(sent, last_reply, now):
         })
     return waiting
 
+def open_outlook():
+    logging.info("Accessing Outlook MAPI...")
+    try:
+        return win32com.client.Dispatch("Outlook.Application").GetNamespace("MAPI")
+    except Exception as e:
+        raise RuntimeError(
+            "Classic Outlook could not be opened. Check that it is installed and set up on this PC. "
+            f"The new Outlook will not work. ({e})"
+        ) from e
+
 def get_pmo_data(now=None):
     """Return (emails to summarise, sent emails still waiting for a reply)."""
-    logging.info("Accessing Outlook MAPI...")
-    outlook = win32com.client.Dispatch("Outlook.Application").GetNamespace("MAPI")
+    outlook = open_outlook()
     inbox = outlook.GetDefaultFolder(6)
     sent_folder = outlook.GetDefaultFolder(5)
 
@@ -159,21 +171,8 @@ def generate_summary(data):
     
     context_str = "\n---\n".join(context_list)
 
-    prompt = f"""
-    You are an IT Project Manager's automated reporting engine. Analyze the following emails.
-    
-    STRUCTURE:
-    1. **Critical Blockers & Sentiment**: Note frustrations or stalls.
-    2. **Weekly Progress**: High-level achievements.
-
-    RULES:
-    - NO TABLES. Use bullet points.
-    - Quote sources like [SOURCE X].
-    - NO conversational fluff or follow-up questions.
-    
-    DATA:
-    {context_str}
-    """
+    with open(TEMPLATE_PATH, encoding="utf-8") as f:
+        prompt = f"{f.read().strip()}\n\nDATA:\n{context_str}"
 
     # trust_env=False also stops a proxy setting from carrying the text elsewhere
     client = ollama.Client(host=OLLAMA_URL, trust_env=False)
@@ -247,23 +246,29 @@ def notify_telegram(email_count, waiting_count):
         logging.error(f"Telegram failed: {type(e).__name__} ({status})")
 
 def main():
+    """Run the daily report. Returns 0, or 1 if it failed."""
     try:
         if datetime.datetime.today().weekday() >= 5:
             logging.info("Weekend detected. Skipping execution.")
-            return
+            print("It's the weekend, so no report was made.")
+            return 0
 
         email_data, waiting = get_pmo_data()
         if not email_data and not waiting:
             logging.info("No emails found in lookback period.")
-            return
+            print("No emails to report on.")
+            return 0
 
         summary = generate_summary(email_data) if email_data else f"No emails in the last {LOOKBACK_DAYS} days."
-        save_report(summary, email_data, waiting)
+        path = save_report(summary, email_data, waiting)
         notify_telegram(len(email_data), len(waiting))
-        print("Workflow complete. Check pipeline.log for details.")
-        
+        print(f"Report saved to {path}")
+        return 0
+
     except Exception as e:
         logging.critical(f"Pipeline crashed: {e}")
+        print(f"No report was made. {e}")
+        return 1
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
