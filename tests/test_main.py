@@ -1,4 +1,4 @@
-"""Privacy, reply-tracking and setup checks. The mailbox, model and Telegram are all fake."""
+"""Privacy, reply-tracking, setup and lost-text checks. The mailbox, model and Telegram are all fake."""
 import ast
 import contextlib
 import datetime
@@ -66,6 +66,13 @@ def fetch(inbox=(), sent=(), subfolders=()):
         return main.get_pmo_data(NOW)
 
 
+def fake_client(content="ok", done_reason="stop", prompt_eval_count=100):
+    client = mock.Mock()
+    client.chat.return_value = {
+        "message": {"content": content}, "done_reason": done_reason, "prompt_eval_count": prompt_eval_count}
+    return client
+
+
 def waiting_subjects(**mailbox):
     return [w["subject"] for w in fetch(**mailbox)[1]]
 
@@ -105,7 +112,7 @@ class ReplyTracking(unittest.TestCase):
         self.assertEqual(waiting_subjects(sent=[accepted]), [])
 
     def test_summary_covers_the_last_seven_days_only(self):
-        data, _ = fetch(inbox=[mail(8, "a", "Old"), mail(1, "b", "New")], sent=[mail(10, "c", "Older")])
+        data, _, _ = fetch(inbox=[mail(8, "a", "Old"), mail(1, "b", "New")], sent=[mail(10, "c", "Older")])
         self.assertEqual([e["subject"] for e in data], ["New"])
 
 
@@ -125,11 +132,10 @@ class Privacy(unittest.TestCase):
         return response
 
     def test_telegram_gets_counts_only(self):
-        client = mock.Mock()
-        client.chat.return_value = {"message": {"content": "SECRET-SUMMARY"}}
-        data, waiting = fetch(
+        client = fake_client("SECRET-SUMMARY")
+        data, waiting, skipped = fetch(
             inbox=[mail(1, "a", "SECRET-SUBJECT", "SECRET-BODY")], sent=[mail(10, "b", "SECRET-CHASER")])
-        with mock.patch.object(main, "get_pmo_data", lambda: (data, waiting)), \
+        with mock.patch.object(main, "get_pmo_data", lambda: (data, waiting, skipped)), \
                 mock.patch.object(ollama, "Client", return_value=client) as make_client, \
                 mock.patch.object(main.datetime, "datetime", wraps=datetime.datetime) as clock, \
                 mock.patch.object(requests, "post") as post, mock.patch("builtins.print"):
@@ -156,8 +162,8 @@ class Privacy(unittest.TestCase):
         post.assert_not_called()
 
     def test_report_lists_waiting_emails_under_their_own_heading(self):
-        data, waiting = fetch(sent=[mail(10, "a", "Quote")])
-        document = Document(main.save_report("Summary", data, waiting))
+        data, waiting, _ = fetch(sent=[mail(10, "a", "Quote")])
+        document = Document(main.save_report(["Summary"], data, waiting))
         headings = [p.text for p in document.paragraphs if p.style.name.startswith("Heading")]
         self.assertEqual(headings[0], "Waiting for a reply (7 days or more)")
         self.assertIn("[W1] Quote. To: Alex Example. Sent 19 Dec 2026, 10 days ago.",
@@ -192,9 +198,8 @@ class Setup(unittest.TestCase):
                 self.assertIn(package_names.get(name, name), required, script)
 
     def test_template_is_what_the_model_gets(self):
-        client = mock.Mock()
-        client.chat.return_value = {"message": {"content": "ok"}}
-        data, _ = fetch(inbox=[mail(1, "a", "Quote")])
+        client = fake_client()
+        data, _, _ = fetch(inbox=[mail(1, "a", "Quote")])
         with mock.patch.object(ollama, "Client", return_value=client):
             main.generate_summary(data)
         prompt = client.chat.call_args.kwargs["messages"][1]["content"]
@@ -211,8 +216,8 @@ class Setup(unittest.TestCase):
         self.assertIn("The new Outlook will not work", output)
 
     def test_audit_tool_opens_the_email_behind_a_reference(self):
-        data, waiting = fetch(inbox=[mail(1, "a", "One"), mail(2, "b", "Two")])
-        main.save_report("Summary", data, waiting)
+        data, waiting, _ = fetch(inbox=[mail(1, "a", "One"), mail(2, "b", "Two")])
+        main.save_report(["Summary"], data, waiting)
         outlook = mock.Mock()
         with mock.patch.object(main, "open_outlook", return_value=outlook):
             code, _ = self.run_quietly(audit_tool.run, ["[i2]"])
@@ -222,10 +227,80 @@ class Setup(unittest.TestCase):
 
     def test_audit_tool_explains_an_unknown_reference_or_missing_report(self):
         self.assertIn("No reports found", self.run_quietly(audit_tool.run, ["I1"])[1])
-        main.save_report("Summary", *fetch(inbox=[mail(1, "a")]))
+        main.save_report(["Summary"], *fetch(inbox=[mail(1, "a")]))
         code, output = self.run_quietly(audit_tool.run, ["I99"])
         self.assertEqual(code, 1)
         self.assertIn("I99 is not in Summary_", output)
+
+
+class LostText(unittest.TestCase):
+    HEADER = "From: Alex Example\r\nSent: Monday, 28 December 2026 9:00 AM\r\nTo: Sam\r\nSubject: Quote\r\n\r\nOld text"
+
+    def summarise(self, data, client):
+        with mock.patch.object(ollama, "Client", return_value=client):
+            return main.generate_summary(data)
+
+    def test_ordinary_text_is_kept(self):
+        for text in (
+            "New dates from: 3 Jan to 9 Jan. Vendor is blocked.",
+            "From: 3 Jan\nTo: 9 Jan\nPlease confirm.",
+            "Regression found. The vendor wrote: it will slip.\nPlease escalate.",
+            "On 3 Jan the vendor wrote:\nwe need two more weeks.",
+            "Join the call\n" + "_" * 40 + "\nMeeting ID: 000",
+        ):
+            with self.subTest(text):
+                self.assertEqual(main.clean_body(text), text)
+
+    def test_quoted_history_is_dropped(self):
+        for history in (
+            self.HEADER,
+            "_" * 32 + "\r\n" + self.HEADER,
+            "-----Original Message-----\r\n" + self.HEADER,
+            "On Mon, 28 Dec 2026 at 09:00, Alex Example <alex@example.com> wrote:\r\n> Old text",
+            "On Mon, 28 Dec 2026 at 09:00, Alex Example\r\n<alex@example.com> wrote:\r\n> Old text",
+        ):
+            with self.subTest(history):
+                self.assertEqual(main.clean_body("Approved.\r\n\r\n" + history, "RE: Quote"), "Approved.")
+
+    def test_forwarded_text_is_kept(self):
+        self.assertIn("Old text", main.clean_body("FYI\r\n\r\n" + self.HEADER, "FW: Quote"))
+        self.assertIn("Old text", main.clean_body(self.HEADER))  # Nothing above it to keep
+
+    def test_long_links_are_shortened(self):
+        link = "https://example.com/" + "a1" * 200
+        self.assertEqual(main.clean_body(f"See <{link}> today"), "See <[link: example.com]> today")
+
+    def test_busy_week_reaches_the_model_in_full_and_within_its_limit(self):
+        for body in ("word " * 900, "12:30 S$9 " * 400, "\u9879\u76ee" * 2000):
+            with self.subTest(body[:10]):
+                client = fake_client()
+                data, _, _ = fetch(inbox=[mail(i / 20, str(i), f"Mail {i}", body) for i in range(1, 101)])
+                summaries = self.summarise(data, client)
+                prompts = [c.kwargs["messages"][1]["content"] for c in client.chat.call_args_list]
+                self.assertEqual(len(summaries), len(prompts))
+                self.assertGreater(len(prompts), 1)
+                for e in data:
+                    self.assertEqual(sum(f"SOURCE [{e['id']}] " in p for p in prompts), 1)
+                for prompt, call in zip(prompts, client.chat.call_args_list):
+                    self.assertEqual(call.kwargs["options"], {"num_ctx": 16384, "num_predict": 2048})
+                    self.assertLessEqual(main.estimate_tokens(prompt), 16384 - 2048)
+
+    def test_report_says_what_is_missing(self):
+        unreadable = mail(1, "b")
+        del unreadable.Body
+        data, waiting, skipped = fetch(inbox=[mail(2, "a", body="x" * 5000), unreadable, mail(1, "c")])
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(main, "OUTPUT_DIR", folder):
+            document = Document(main.save_report(["One", "Two"], data, waiting, skipped))
+        text = [p.text for p in document.paragraphs]
+        self.assertIn(
+            "Emails given to the AI model: 2. Shortened because they were very long: I3. "
+            "Left out because Outlook could not read them: 1.", text)
+        self.assertIn("Part 2 of 2", text)
+
+    def test_a_cut_off_answer_or_prompt_is_marked(self):
+        data, _, _ = fetch(inbox=[mail(1, "a")])
+        self.assertIn("stopped before finishing", self.summarise(data, fake_client(done_reason="length"))[0])
+        self.assertIn("may be missing", self.summarise(data, fake_client(prompt_eval_count=16384))[0])
 
 
 if __name__ == "__main__":

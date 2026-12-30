@@ -21,6 +21,9 @@ OUTPUT_DIR = os.getenv("OUTPUT_DIR") or os.path.join(BASE_DIR, "reports")
 TEMPLATE_PATH = os.path.join(BASE_DIR, "templates", "pmo_standard.txt")  # Edit this file to change the summary
 MODEL_NAME = "gemma3:4b"
 OLLAMA_URL = "http://127.0.0.1:11434"  # Fixed to this machine so email text can't go to a remote server
+MODEL_CONTEXT = 16384    # Tokens the model can hold at once. Halve it if the PC runs out of memory
+REPLY_TOKENS = 2048      # Part of that kept free for the model's answer
+MAX_BODY_CHARS = 4000    # Longer emails are shortened, and the report says how many
 LOOKBACK_DAYS = 7        # Emails to summarise
 NO_REPLY_DAYS = 7        # A sent email is "waiting" after this many days with no reply
 FOLLOW_UP_MAX_DAYS = 30  # Stop chasing sent emails older than this
@@ -35,11 +38,25 @@ logging.basicConfig(
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
 
-def clean_body(text):
-    """Strip signatures and email thread history."""
-    patterns = [r"From:", r"-----Original Message-----", r"________________________________", r"On.*wrote:"]
-    for pattern in patterns:
-        text = re.split(pattern, text, flags=re.IGNORECASE)[0]
+# Where older messages start below a reply. Each must begin a line, so that
+# ordinary text such as "new dates from: 3 Jan" is kept.
+QUOTED_HISTORY = re.compile(
+    r"^[ \t]*(?:"
+    r"-{2,}[ \t]*Original Message[ \t]*-{2,}"
+    r"|(?:_{10,}\s*)?\*?From:.*\n(?:.*\n){0,2}?[ \t]*\*?(?:Sent|Date):"
+    r"|On\b(?=.*(?:\d:\d\d|@)).*(?:\n.*)?\bwrote:[ \t]*$"
+    r")",
+    re.IGNORECASE | re.MULTILINE
+)
+
+def clean_body(text, subject=""):
+    """Drop the older messages quoted below a reply, and shorten links."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not re.match(r"\s*fwd?:", subject, re.IGNORECASE):  # A forward's older messages are its point
+        history = QUOTED_HISTORY.search(text)
+        if history and text[:history.start()].strip():
+            text = text[:history.start()]
+    text = re.sub(r"https?://([^/\s<>\"]+)[^\s<>\"]*", r"[link: \1]", text)
     return text.strip()
 
 def items_since(folder, date_field, cutoff):
@@ -68,14 +85,17 @@ def with_subfolders(folder):
 def conversation_key(msg):
     return msg.ConversationID or msg.ConversationTopic
 
-def describe(msg, ref, kind, target):
+def describe(msg, ref, kind, target, when):
+    body = clean_body(msg.Body or "", msg.Subject or "")
     return {
         "id": ref,
         "type": kind,
         "entry_id": msg.EntryID,
         "target": target,
         "subject": msg.Subject or "(no subject)",
-        "body": clean_body(msg.Body or "")
+        "when": when,
+        "body": body[:MAX_BODY_CHARS],
+        "shortened": len(body) > MAX_BODY_CHARS
     }
 
 def find_waiting(sent, last_reply, now):
@@ -118,7 +138,7 @@ def open_outlook():
         ) from e
 
 def get_pmo_data(now=None):
-    """Return (emails to summarise, sent emails still waiting for a reply)."""
+    """Return (emails to summarise, sent emails still waiting for a reply, unreadable count)."""
     outlook = open_outlook()
     inbox = outlook.GetDefaultFolder(6)
     sent_folder = outlook.GetDefaultFolder(5)
@@ -146,43 +166,89 @@ def get_pmo_data(now=None):
         if when < summary_cutoff:
             break
         try:
-            email_data.append(describe(msg, f"S{i+1}", "SENT", msg.To))
+            email_data.append(describe(msg, f"S{i+1}", "SENT", msg.To, when))
         except Exception:
             skipped += 1
 
-    for i, (_, msg) in enumerate(items_since(inbox, "ReceivedTime", summary_cutoff)):
+    for i, (when, msg) in enumerate(items_since(inbox, "ReceivedTime", summary_cutoff)):
         try:
-            email_data.append(describe(msg, f"I{i+1}", "INBOX", msg.SenderName))
+            email_data.append(describe(msg, f"I{i+1}", "INBOX", msg.SenderName, when))
         except Exception:
             skipped += 1
 
     if skipped:
         logging.warning(f"{skipped} emails could not be read and are missing from the summary.")
 
-    return email_data, waiting
+    return email_data, waiting, skipped
+
+def estimate_tokens(text):
+    """Guess high, so a part never overflows. Digits, symbols and Chinese count as one token each."""
+    plain = sum(c.isascii() and (c.isalpha() or c == " ") for c in text)
+    return plain // 3 + len(text) - plain
+
+def split_into_parts(blocks, budget):
+    """Group text blocks, in order, so that each group fits the budget."""
+    parts = []
+    used = 0
+    for block in blocks:
+        size = estimate_tokens(block)
+        if not parts or used + size > budget:
+            parts.append([])
+            used = 0
+        parts[-1].append(block)
+        used += size
+    return parts
 
 def generate_summary(data):
-    """Sends context to Gemma 3 with PMO instructions."""
+    """Summarise every email. Returns a list of summaries, more than one in a busy week.
+
+    Ollama silently drops the start of a prompt that is too long, so the emails
+    are split into parts that fit.
+    """
     logging.info(f"Querying {MODEL_NAME}...")
-    
-    context_list = []
-    for e in data:
-        context_list.append(f"SOURCE [{e['id']}] {e['type']}\nFrom/To: {e['target']}\nSubj: {e['subject']}\nBody: {e['body'][:800]}")
-    
-    context_str = "\n---\n".join(context_list)
 
     with open(TEMPLATE_PATH, encoding="utf-8") as f:
-        prompt = f"{f.read().strip()}\n\nDATA:\n{context_str}"
+        instructions = f.read().strip()
+
+    blocks = [
+        f"---\nSOURCE [{e['id']}] {e['type']}\nFrom/To: {e['target']}\nSubj: {e['subject']}\nBody: {e['body']}\n"
+        for e in sorted(data, key=lambda e: e["when"])
+    ]
+    budget = MODEL_CONTEXT - REPLY_TOKENS - estimate_tokens(instructions) - 200  # 200 for the wrapping
+    parts = split_into_parts(blocks, budget)
 
     # trust_env=False also stops a proxy setting from carrying the text elsewhere
     client = ollama.Client(host=OLLAMA_URL, trust_env=False)
-    response = client.chat(model=MODEL_NAME, messages=[
-        {'role': 'system', 'content': 'You are a silent, formal PM reporting tool.'},
-        {'role': 'user', 'content': prompt}
-    ])
-    return response['message']['content']
+    summaries = []
+    for number, part in enumerate(parts, 1):
+        logging.info(f"Summarising part {number} of {len(parts)} ({len(part)} emails)")
+        response = client.chat(
+            model=MODEL_NAME,
+            messages=[
+                {'role': 'system', 'content': 'You are a silent, formal PM reporting tool.'},
+                {'role': 'user', 'content': f"{instructions}\n\nDATA:\n{''.join(part)}"}
+            ],
+            options={'num_ctx': MODEL_CONTEXT, 'num_predict': REPLY_TOKENS}
+        )
+        summary = response['message']['content']
+        if response.get('done_reason') == 'length':
+            summary += "\n\n[The AI model stopped before finishing this summary.]"
+        if (response.get('prompt_eval_count') or 0) >= MODEL_CONTEXT:
+            summary += "\n\n[This part was too long for the AI model, so some of its emails may be missing.]"
+        summaries.append(summary)
+    return summaries
 
-def save_report(summary, data, waiting):
+def describe_coverage(data, skipped):
+    """Say how much of the week the summary covers."""
+    text = f"Emails given to the AI model: {len(data)}."
+    shortened = [e["id"] for e in data if e["shortened"]]
+    if shortened:
+        text += f" Shortened because they were very long: {', '.join(shortened)}."
+    if skipped:
+        text += f" Left out because Outlook could not read them: {skipped}."
+    return text
+
+def save_report(summaries, data, waiting, skipped=0):
     """Saves to Word with a detailed EntryID Audit Table."""
     if not os.path.exists(OUTPUT_DIR):
         os.makedirs(OUTPUT_DIR)
@@ -201,7 +267,13 @@ def save_report(summary, data, waiting):
         doc.add_paragraph("Nothing is waiting.")
 
     doc.add_heading('AI summary', level=1)
-    doc.add_paragraph(summary)
+    doc.add_paragraph(describe_coverage(data, skipped))
+    if not summaries:
+        doc.add_paragraph(f"No emails to summarise from the last {LOOKBACK_DAYS} days.")
+    for number, summary in enumerate(summaries, 1):
+        if len(summaries) > 1:
+            doc.add_heading(f'Part {number} of {len(summaries)}', level=2)
+        doc.add_paragraph(summary)
     
     doc.add_page_break()
     doc.add_heading('Audit Trail: EntryID Reference', level=1)
@@ -253,14 +325,14 @@ def main():
             print("It's the weekend, so no report was made.")
             return 0
 
-        email_data, waiting = get_pmo_data()
-        if not email_data and not waiting:
+        email_data, waiting, skipped = get_pmo_data()
+        if not email_data and not waiting and not skipped:
             logging.info("No emails found in lookback period.")
             print("No emails to report on.")
             return 0
 
-        summary = generate_summary(email_data) if email_data else f"No emails in the last {LOOKBACK_DAYS} days."
-        path = save_report(summary, email_data, waiting)
+        summaries = generate_summary(email_data) if email_data else []
+        path = save_report(summaries, email_data, waiting, skipped)
         notify_telegram(len(email_data), len(waiting))
         print(f"Report saved to {path}")
         return 0

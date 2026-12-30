@@ -11,15 +11,16 @@ This system automates the tedious task of morning email triage. It pulls data fr
 ### Key Features
 * **Local-First Privacy**: The tool sends no email content off your machine. The model is always called on this computer (`127.0.0.1:11434`), and the optional Telegram message holds only two counts: emails summarised and emails waiting for a reply.
 * **No-Reply Detection**: Lists emails you sent 7 to 30 days ago that have had no reply since. Only the latest email you sent in each conversation counts, and out-of-office messages don't count as replies. The dates are checked in code, not by the AI model. It looks for replies in your Inbox and its subfolders, so a reply you deleted or moved elsewhere is missed.
+* **No Silent Gaps**: A busy week is split into parts so that every email fits what the AI model can hold. The report says how many emails the model was given, which very long ones were shortened, and how many Outlook could not read.
 * **Human Accountability**: Every summary point is tied to a **MAPI EntryID**, allowing for instant auditing of sources.
 * **Sentiment Analysis**: Flags high-urgency or frustrated stakeholder tones.
 
 ---
 
 ## 🛠️ Project Structure
-* `main.py`: The core engine for data extraction and LLM processing.
+* `main.py`: The core engine for data extraction and LLM processing. The limits, such as how much the AI model holds at once, are near the top.
 * `audit_tool.py`: Opens the original email in Outlook from its reference in the report, such as `I3`.
-* `tests/`: Checks for privacy, reply tracking and setup, using a made-up mailbox.
+* `tests/`: Checks for privacy, reply tracking, setup and lost text, using a made-up mailbox.
 * `templates/pmo_standard.txt`: The instructions given to the AI model. Edit this file to change the summary.
 * `reports/`: Local archive of generated Word (.docx) summaries.
 * `.env.example`: Settings to copy into your own `.env`, which Git ignores because it can hold your Telegram token.
