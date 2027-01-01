@@ -1,0 +1,22 @@
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: sebbysg/ci-templates/.github/workflows/security.yml@c5db321de0f25f3ba8cb5e85fa5614ab8d807221 # v1.1.0
+    with:
+      # Python-only repo; no TypeScript. Empty image_artifact_pattern (default)
+      # skips container scanning — this repo has no Dockerfile.
+      semgrep_configs: "p/python p/owasp-top-ten"
+      fail_on: NONE
+      template_ref: c5db321de0f25f3ba8cb5e85fa5614ab8d807221
