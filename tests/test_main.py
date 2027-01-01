@@ -188,7 +188,7 @@ class Setup(unittest.TestCase):
     def test_every_imported_package_is_in_requirements(self):
         package_names = {"win32com": "pywin32", "docx": "python-docx", "dotenv": "python-dotenv"}
         with open(os.path.join(ROOT, "requirements.txt")) as f:
-            required = {line.split(";")[0].strip() for line in f if line.strip()}
+            required = {line.split(";")[0].split("==")[0].strip() for line in f if line.strip()}
         for script in ("main.py", "audit_tool.py"):
             with open(os.path.join(ROOT, script), encoding="utf-8") as f:
                 nodes = list(ast.walk(ast.parse(f.read())))

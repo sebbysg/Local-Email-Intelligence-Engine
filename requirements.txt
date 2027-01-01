@@ -1,5 +1,5 @@
-pywin32; sys_platform == "win32"
-ollama
-requests
-python-docx
-python-dotenv
+pywin32==312; sys_platform == "win32"
+ollama==0.6.5
+requests==2.34.2
+python-docx==1.2.0
+python-dotenv==1.2.5
